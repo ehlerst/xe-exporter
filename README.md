@@ -58,6 +58,88 @@ sudo make install
 sudo make setup-service
 ```
 
+### 3. Run with Docker
+
+Pull from Docker Hub and run:
+
+```bash
+docker run -d \
+  --name xe-exporter \
+  --restart unless-stopped \
+  --device /dev/dri:/dev/dri \
+  -v /sys/kernel/debug:/sys/kernel/debug:ro \
+  -p 9101:9101 \
+  ehlers320/xe-exporter:latest
+```
+
+To push OTLP metrics instead of (or alongside) Prometheus:
+
+```bash
+docker run -d \
+  --name xe-exporter \
+  --restart unless-stopped \
+  --device /dev/dri:/dev/dri \
+  -v /sys/kernel/debug:/sys/kernel/debug:ro \
+  -p 9101:9101 \
+  ehlers320/xe-exporter:latest \
+  -prom-port 9101 \
+  -otlp-endpoint my-otel-collector:4317
+```
+
+To enable `xe` PMU per-engine busyness (`-enable-pmu`), grant `PERFMON` (or `SYS_ADMIN` on older kernels):
+
+```bash
+docker run -d \
+  --name xe-exporter \
+  --restart unless-stopped \
+  --device /dev/dri:/dev/dri \
+  -v /sys/kernel/debug:/sys/kernel/debug:ro \
+  --cap-add PERFMON \
+  -p 9101:9101 \
+  ehlers320/xe-exporter:latest \
+  -enable-pmu
+```
+
+### 4. Run with Podman
+
+Because `xe-exporter` reads `/sys/kernel/debug`, run Podman as `root` (or with `sudo podman`). On SELinux-enabled distributions (Fedora, RHEL, Rocky, Alma), pass `--security-opt label=disable` so the container can read `sysfs` and `debugfs`:
+
+```bash
+sudo podman run -d \
+  --name xe-exporter \
+  --restart always \
+  --device /dev/dri:/dev/dri \
+  -v /sys/kernel/debug:/sys/kernel/debug:ro \
+  --security-opt label=disable \
+  -p 9101:9101 \
+  docker.io/ehlers320/xe-exporter:latest
+```
+
+To enable `-enable-pmu` with Podman, add `--cap-add PERFMON`:
+
+```bash
+sudo podman run -d \
+  --name xe-exporter \
+  --restart always \
+  --device /dev/dri:/dev/dri \
+  -v /sys/kernel/debug:/sys/kernel/debug:ro \
+  --security-opt label=disable \
+  --cap-add PERFMON \
+  -p 9101:9101 \
+  docker.io/ehlers320/xe-exporter:latest \
+  -enable-pmu
+```
+
+### 5. Build the Container Image Locally
+
+Works with either `docker` or `podman`:
+
+```bash
+docker build -t xe-exporter:local .
+# or
+podman build -t xe-exporter:local .
+```
+
 ## Configuration
 
 The exporter is configured via `/etc/default/xe-exporter`.
