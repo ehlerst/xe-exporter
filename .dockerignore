@@ -1,0 +1,8 @@
+.git
+.github
+assets
+grafana
+scripts
+*.deb
+*.tar.gz
+xe-exporter
