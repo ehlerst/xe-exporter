@@ -34,6 +34,8 @@ A high-performance Prometheus and OpenTelemetry exporter for Intel Arc GPUs (Bat
 | `xe_gpu_power_cap_watts` | Configured power cap limit (`power*_cap`) | `card`, `type` |
 | `xe_gpu_power_crit_watts` | Critical power limit (`power*_crit`) | `card`, `type` |
 | `xe_gpu_temperature_celsius` | Temperature sensor reading (auto-discovered `temp*_input` / `temp*_label`) | `card`, `sensor` |
+| `xe_gpu_temperature_crit_celsius` | Critical temperature threshold (`temp*_crit` / `temp*_label`) | `card`, `sensor` |
+| `xe_gpu_temperature_emergency_celsius` | Emergency temperature threshold (`temp*_emergency` / `temp*_label`) | `card`, `sensor` |
 | `xe_gpu_fan_rpm` | Fan speed | `card`, `fan` |
 | `xe_gpu_throttle_status` | Frequency throttle status (0 = unthrottled, >0 = throttled) | `card`, `gt` |
 | `xe_gpu_throttle_reason` | Frequency throttle reasons (flags) | `card`, `gt`, `reason` |

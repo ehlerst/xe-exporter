@@ -41,6 +41,35 @@ func TestCollectHwmonTemperatures(t *testing.T) {
 	}
 }
 
+func TestCollectHwmonTemperatureThresholds(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "temp1_crit"), []byte("105000\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "temp1_label"), []byte("pkg\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "temp2_crit"), []byte("95000\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "temp2_emergency"), []byte("110000\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "temp2_label"), []byte("vram\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	crits := collectHwmonTemperaturesBySuffix(dir, "_crit")
+	if len(crits) != 2 || crits[0] != (hwmonReading{label: "pkg", value: 105}) || crits[1] != (hwmonReading{label: "vram", value: 95}) {
+		t.Fatalf("unexpected crits: %+v", crits)
+	}
+
+	emerg := collectHwmonTemperaturesBySuffix(dir, "_emergency")
+	if len(emerg) != 1 || emerg[0] != (hwmonReading{label: "vram", value: 110}) {
+		t.Fatalf("unexpected emergency thresholds: %+v", emerg)
+	}
+}
+
 func TestCollectHwmonPowerLimits(t *testing.T) {
 	dir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(dir, "power1_cap"), []byte("220000000\n"), 0644); err != nil {

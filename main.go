@@ -66,15 +66,15 @@ type VRAMSource struct {
 }
 
 type GPU struct {
-	ID        string
-	SysPath   string
-	DebugPath string
-	HwmonPath string
-	GTs       map[string]*GTStats
-	VRAMs     []VRAMSource
-	Energy    map[string]*EnergyStats
-	Engines   []*EnginePMU
-	mu        sync.Mutex
+	ID         string
+	SysPath    string
+	DebugPath  string
+	HwmonPaths []string
+	GTs        map[string]*GTStats
+	VRAMs      []VRAMSource
+	Energy     map[string]*EnergyStats
+	Engines    []*EnginePMU
+	mu         sync.Mutex
 }
 
 var engineClassIDs = map[string]uint64{
@@ -196,9 +196,7 @@ func discoverGPUs(enablePMU bool) []*GPU {
 		// Discover HWMON
 		hwmonPaths, _ := filepath.Glob(filepath.Join(cardPath, "device/hwmon/hwmon*"))
 		sort.Strings(hwmonPaths)
-		if len(hwmonPaths) > 0 {
-			gpu.HwmonPath = hwmonPaths[0]
-		}
+		gpu.HwmonPaths = hwmonPaths
 
 		// Optionally discover xe PMU engine busyness counters
 		if enablePMU {
@@ -522,40 +520,34 @@ type hwmonReading struct {
 	value float64
 }
 
-func collectHwmonTemperatures(hwmonPath string) []hwmonReading {
+func collectHwmonScaled(hwmonPath, prefix, suffix string, divisor float64, keepPrefix bool) []hwmonReading {
 	var readings []hwmonReading
-	tempPaths, _ := filepath.Glob(filepath.Join(hwmonPath, "temp*_input"))
-	sort.Strings(tempPaths)
-	for _, tempPath := range tempPaths {
-		milliC, ok := readFloat64E(tempPath)
+	paths, _ := filepath.Glob(filepath.Join(hwmonPath, prefix+"*"+suffix))
+	sort.Strings(paths)
+	for _, p := range paths {
+		raw, ok := readFloat64E(p)
 		if !ok {
 			continue
 		}
-		label := hwmonSensorLabel(tempPath, "temp", "_input", true)
+		label := hwmonSensorLabel(p, prefix, suffix, keepPrefix)
 		readings = append(readings, hwmonReading{
 			label: label,
-			value: milliC / 1000.0,
+			value: raw / divisor,
 		})
 	}
 	return readings
 }
 
+func collectHwmonTemperaturesBySuffix(hwmonPath, suffix string) []hwmonReading {
+	return collectHwmonScaled(hwmonPath, "temp", suffix, 1000.0, true)
+}
+
+func collectHwmonTemperatures(hwmonPath string) []hwmonReading {
+	return collectHwmonTemperaturesBySuffix(hwmonPath, "_input")
+}
+
 func collectHwmonPowerLimits(hwmonPath, suffix string) []hwmonReading {
-	var readings []hwmonReading
-	paths, _ := filepath.Glob(filepath.Join(hwmonPath, "power*"+suffix))
-	sort.Strings(paths)
-	for _, p := range paths {
-		microW, ok := readFloat64E(p)
-		if !ok {
-			continue
-		}
-		label := hwmonSensorLabel(p, "power", suffix, false)
-		readings = append(readings, hwmonReading{
-			label: label,
-			value: microW / 1000000.0,
-		})
-	}
-	return readings
+	return collectHwmonScaled(hwmonPath, "power", suffix, 1000000.0, false)
 }
 
 func main() {
@@ -603,6 +595,8 @@ func main() {
 	powerCapGauge, _ := meter.Float64ObservableGauge("xe_gpu_power_cap_watts", metric.WithDescription("GPU power cap limit in Watts"))
 	powerCritGauge, _ := meter.Float64ObservableGauge("xe_gpu_power_crit_watts", metric.WithDescription("GPU critical power limit in Watts"))
 	tempGauge, _ := meter.Float64ObservableGauge("xe_gpu_temperature_celsius", metric.WithDescription("GPU temperature in degrees Celsius"))
+	tempCritGauge, _ := meter.Float64ObservableGauge("xe_gpu_temperature_crit_celsius", metric.WithDescription("GPU critical temperature threshold in degrees Celsius"))
+	tempEmergencyGauge, _ := meter.Float64ObservableGauge("xe_gpu_temperature_emergency_celsius", metric.WithDescription("GPU emergency temperature threshold in degrees Celsius"))
 	fanGauge, _ := meter.Float64ObservableGauge("xe_gpu_fan_rpm", metric.WithDescription("GPU Fan Speed in RPM"))
 
 	gpus := discoverGPUs(*enablePMU)
@@ -711,13 +705,12 @@ func main() {
 				eng.HasLast = true
 			}
 
-			// HWMON (Power, Power Limits, Temperatures, and Fans)
-			if gpu.HwmonPath != "" {
+			// HWMON (Power, Power Limits, Temperatures, Thresholds, and Fans)
+			for _, hwmonPath := range gpu.HwmonPaths {
 				// Non-blocking Power (energy counter delta between scrapes)
-				energyPaths, _ := filepath.Glob(filepath.Join(gpu.HwmonPath, "energy*_input"))
+				energyPaths, _ := filepath.Glob(filepath.Join(hwmonPath, "energy*_input"))
 				sort.Strings(energyPaths)
 				for _, energyPath := range energyPaths {
-					energyID := filepath.Base(energyPath)
 					labelVal := hwmonSensorLabel(energyPath, "energy", "_input", false)
 
 					eVal, ok := readUint64E(energyPath)
@@ -726,10 +719,10 @@ func main() {
 					}
 					now := time.Now()
 
-					stats, exists := gpu.Energy[energyID]
+					stats, exists := gpu.Energy[energyPath]
 					if !exists {
 						stats = &EnergyStats{}
-						gpu.Energy[energyID] = stats
+						gpu.Energy[energyPath] = stats
 					}
 
 					if !stats.LastEnergyT.IsZero() && eVal >= stats.LastEnergy {
@@ -745,20 +738,26 @@ func main() {
 				}
 
 				// Power Limits (power*_cap and power*_crit in microwatts)
-				for _, r := range collectHwmonPowerLimits(gpu.HwmonPath, "_cap") {
+				for _, r := range collectHwmonPowerLimits(hwmonPath, "_cap") {
 					o.ObserveFloat64(powerCapGauge, r.value, metric.WithAttributes(cardAttr, attribute.String("type", r.label)))
 				}
-				for _, r := range collectHwmonPowerLimits(gpu.HwmonPath, "_crit") {
+				for _, r := range collectHwmonPowerLimits(hwmonPath, "_crit") {
 					o.ObserveFloat64(powerCritGauge, r.value, metric.WithAttributes(cardAttr, attribute.String("type", r.label)))
 				}
 
-				// Auto-discovered Temperatures (temp*_input in millidegrees Celsius)
-				for _, r := range collectHwmonTemperatures(gpu.HwmonPath) {
+				// Auto-discovered Temperatures & Thresholds (millidegrees Celsius)
+				for _, r := range collectHwmonTemperatures(hwmonPath) {
 					o.ObserveFloat64(tempGauge, r.value, metric.WithAttributes(cardAttr, attribute.String("sensor", r.label)))
+				}
+				for _, r := range collectHwmonTemperaturesBySuffix(hwmonPath, "_crit") {
+					o.ObserveFloat64(tempCritGauge, r.value, metric.WithAttributes(cardAttr, attribute.String("sensor", r.label)))
+				}
+				for _, r := range collectHwmonTemperaturesBySuffix(hwmonPath, "_emergency") {
+					o.ObserveFloat64(tempEmergencyGauge, r.value, metric.WithAttributes(cardAttr, attribute.String("sensor", r.label)))
 				}
 
 				// Fans
-				fans, _ := filepath.Glob(filepath.Join(gpu.HwmonPath, "fan*_input"))
+				fans, _ := filepath.Glob(filepath.Join(hwmonPath, "fan*_input"))
 				sort.Strings(fans)
 				for _, fanPath := range fans {
 					fanID := filepath.Base(fanPath)
@@ -773,7 +772,7 @@ func main() {
 			log.Printf("Metric collection completed in %s", time.Since(start))
 		}
 		return nil
-	}, vramTotalGauge, vramUsedGauge, gtUsageGauge, engineBusyGauge, freqActualGauge, freqRequestedGauge, freqMinGauge, freqMaxGauge, throttleStatusGauge, throttleReasonGauge, powerGauge, powerCapGauge, powerCritGauge, tempGauge, fanGauge)
+	}, vramTotalGauge, vramUsedGauge, gtUsageGauge, engineBusyGauge, freqActualGauge, freqRequestedGauge, freqMinGauge, freqMaxGauge, throttleStatusGauge, throttleReasonGauge, powerGauge, powerCapGauge, powerCritGauge, tempGauge, tempCritGauge, tempEmergencyGauge, fanGauge)
 
 	if *enableProm {
 		go func() {
